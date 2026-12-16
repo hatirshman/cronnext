@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -12,17 +14,18 @@ import (
 const stampLayout = "2006-01-02 15:04 MST"
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout); err != nil {
+	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "cronnext: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-// run parses flags and prints the next runs of every expression given.
-func run(args []string, out io.Writer) error {
+// run parses flags, gathers expressions, and prints their next runs.
+func run(args []string, in io.Reader, out io.Writer) error {
 	fs := flag.NewFlagSet("cronnext", flag.ContinueOnError)
 	fs.SetOutput(out)
 	count := fs.Int("count", 5, "runs to print per expression")
+	from := fs.String("from", "", "reference time in RFC3339 (default now)")
 	fs.Usage = func() {
 		fmt.Fprintln(out, `usage: cronnext [flags] "<cron expression>"`)
 		fs.PrintDefaults()
@@ -30,16 +33,52 @@ func run(args []string, out io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	start := time.Now()
+	if *from != "" {
+		parsed, err := time.Parse(time.RFC3339, *from)
+		if err != nil {
+			return fmt.Errorf("parse --from: %w", err)
+		}
+		start = parsed
+	}
 	expressions := fs.Args()
+	if len(expressions) == 0 {
+		scanned, err := readExpressions(in)
+		if err != nil {
+			return err
+		}
+		expressions = scanned
+	}
 	if len(expressions) == 0 {
 		return fmt.Errorf("no cron expression given")
 	}
 	for _, expr := range expressions {
-		if err := printRuns(out, expr, time.Now(), *count); err != nil {
+		if len(expressions) > 1 {
+			fmt.Fprintf(out, "# %s\n", expr)
+		}
+		if err := printRuns(out, expr, start, *count); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// readExpressions collects one expression per stdin line, skipping blanks and
+// lines that start with a hash.
+func readExpressions(in io.Reader) ([]string, error) {
+	var expressions []string
+	scanner := bufio.NewScanner(in)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		expressions = append(expressions, line)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read expressions: %w", err)
+	}
+	return expressions, nil
 }
 
 // printRuns writes the next count firing times for one expression.
